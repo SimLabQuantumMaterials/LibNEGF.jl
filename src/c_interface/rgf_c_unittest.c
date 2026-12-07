@@ -3,9 +3,14 @@
 #include <time.h>
 #include <complex.h>
 #include <string.h>
+#include <math.h>
+#include <lapacke.h>
 #include "libnegf_c_interface.h"
+#include "float.h"
+
+
 // -------------------------------------------------------------------
-// gcc rgf_c_unittest.c -o ../../rgf_c_test  -L ../../LibNEGFCInterfaceBundle/lib -lNEGF_C -Wl,-rpath,'$ORIGIN/LibNEGFCInterfaceBundle/lib' -lm
+// gcc src/c_interface/rgf_c_unittest.c -o rgf_c_test  -L ./LibNEGFCInterfaceBundle/lib -lNEGF_C -Wl,-rpath,'$ORIGIN/LibNEGFCInterfaceBundle/lib' -llapacke -lm
 // -------------------------------------------------------------------
 
 // Helper function to generate a random double between 0.0 and 1.0
@@ -13,89 +18,40 @@ double rand_double() {
     return (double)rand() / (double)RAND_MAX;
 }
 
-// Takes a row-major n x n complex matrix `dense` (element (i, j) at i * n + j)
-// and returns a newly allocated row-major inverse matrix A^(-1).
-// `dense` is not modified. Caller must free() the returned pointer.
-double complex* invert_dense_row_major(int32_t n, const double complex* dense) {
-    size_t N = (size_t)n;
-    double complex* A = (double complex*)malloc(N * N * sizeof(double complex));
-    double complex* inv = (double complex*)calloc(N * N, sizeof(double complex));
-    if (!A || !inv) {
-        free(A);
-        free(inv);
+// Takes a column-major n x m complex matrix `dense` and inverts it using lapacke, returning a pointer to the inverted matrix.
+double complex* invert_dense_column_major(int32_t n, int32_t m, double complex* dense) {
+    lapack_int lda = m; // Leading dimension for column-major storage
+    lapack_int* ipiv = (lapack_int*)malloc(n * sizeof(lapack_int)); // Pivot indices for LAPACK    
+    double complex* dense_copy = (double complex*)malloc((size_t)n * m * sizeof(double complex));
+    if (!dense_copy || !ipiv) {
+        printf("Memory allocation failed for dense_copy or ipiv!\n");
+        free(dense_copy);
+        free(ipiv);
         return NULL;
     }
-
-    // 1. Copy input matrix into working buffer A so `dense` stays intact
-    memcpy(A, dense, N * N * sizeof(double complex));
-
-    // 2. Initialize `inv` as the Identity matrix (row-major: row * N + col)
-    for (size_t i = 0; i < N; i++) {
-        inv[i * N + i] = 1.0 + 0.0 * I;
+    memcpy(dense_copy, dense, n * m * sizeof(double complex));
+    int info = LAPACKE_zgetrf(LAPACK_COL_MAJOR, n, m, dense_copy, lda, ipiv);
+    if(info != 0) {
+        printf("LU factorization failed with info = %d\n", info);
+        free(dense_copy);
+        free(ipiv);
+        return NULL;
     }
-
-    // 3. Gauss-Jordan elimination with partial pivoting
-    for (size_t col = 0; col < N; col++) {
-        // Find pivot row with largest magnitude in current column
-        size_t pivot_row = col;
-        double max_val = cabs(A[col * N + col]);
-        for (size_t row = col + 1; row < N; row++) {
-            double val = cabs(A[row * N + col]);
-            if (val > max_val) {
-                max_val = val;
-                pivot_row = row;
-            }
-        }
-
-        if (max_val < 1e-14) {
-            printf("Error: Matrix is singular or nearly singular at col %zu\n", col);
-            free(A);
-            free(inv);
-            return NULL;
-        }
-
-        // Swap current row with pivot row (contiguous memory in row-major!)
-        if (pivot_row != col) {
-            for (size_t k = 0; k < N; k++) {
-                double complex tmpA = A[col * N + k];
-                A[col * N + k] = A[pivot_row * N + k];
-                A[pivot_row * N + k] = tmpA;
-
-                double complex tmpInv = inv[col * N + k];
-                inv[col * N + k] = inv[pivot_row * N + k];
-                inv[pivot_row * N + k] = tmpInv;
-            }
-        }
-
-        // Scale pivot row so diagonal element A[col, col] becomes 1
-        double complex pivot = A[col * N + col];
-        for (size_t k = 0; k < N; k++) {
-            A[col * N + k] /= pivot;
-            inv[col * N + k] /= pivot;
-        }
-
-        // Eliminate current column entries in all other rows
-        for (size_t row = 0; row < N; row++) {
-            if (row != col) {
-                double complex factor = A[row * N + col];
-                if (factor != 0.0 + 0.0 * I) {
-                    for (size_t k = 0; k < N; k++) {
-                        A[row * N + k] -= factor * A[col * N + k];
-                        inv[row * N + k] -= factor * inv[col * N + k];
-                    }
-                }
-            }
-        }
+   info = LAPACKE_zgetri(LAPACK_COL_MAJOR, n, dense_copy, lda, ipiv);
+    if(info != 0) {
+        printf("Matrix inversion failed with info = %d\n", info);
+        free(dense_copy);
+        free(ipiv);
+        return NULL;
     }
-
-    free(A);
-    return inv; // Row-major inverse: entry (i, j) is inv[i * n + j]
+    free(ipiv);
+    return dense_copy;
 }
 
 
 int main() {
     // Seed the random number generator
-    srand(time(NULL));
+    srand(1234); // Fixed seed for reproducibility
 
     printf("\nLibNEGF.jl C wrapper example\n\n");
 
@@ -151,6 +107,10 @@ int main() {
                 
                 // Assign a random complex value (a + b*I)
                 nzval_in[nz_count] = rand_double() + rand_double() * I;
+                if (K != block_col) {
+                    // For off-diagonal blocks, make the values smaller to simulate weaker coupling
+                    nzval_in[nz_count] *= 0.3;
+                }               
                 
                 nz_count++;
             }
@@ -189,20 +149,20 @@ int main() {
             int32_t i = rowval_in[idx];
             
             // Row-major indexing (standard C: dense[row][col])
-            dense[(size_t)i * (size_t)n + (size_t)j] = nzval_in[idx];
+            //dense[(size_t)i * (size_t)n + (size_t)j] = nzval_in[idx];
             
             // NOTE: If passing to Julia/LAPACK/BLAS, use column-major instead:
-            //dense[(size_t)j * (size_t)m + (size_t)i] = nzval_in[idx];        
+            dense[(size_t)j * (size_t)m + (size_t)i] = nzval_in[idx];        
             }
     }
 
 
     // 8. Compute the inverse of dense
-    double complex* inv_dense = invert_dense_row_major(n, dense);
+    double complex* inv_dense = invert_dense_column_major(n, m, dense);
     if (inv_dense) {
-    // Access entry (row i, col j) via: inv_dense[(size_t)i * n + j]
+    // Access entry (row i, col j) via: inv_dense[(size_t)i * m + j]
     printf("inv[0][0] = %.6f %+.6fi\n",
-           creal(inv_dense[0 * n + 0]), cimag(inv_dense[0 * n + 0]));       
+           creal(inv_dense[0 * m + 0]), cimag(inv_dense[0 * m + 0]));       
     }    
 
     printf("\n--- Calling Julia Library ---\n\n");
@@ -226,29 +186,41 @@ int main() {
     //         printf("  [%d]: %f + %fi\n", i, creal(result.nzval[i]), cimag(result.nzval[i]));
     //     }
     // }
-    double max_err = 0.0;
 
-    if(inv_dense){        
+
+    // 10. Compute relative error between the inverted dense matrix and the result from Julia
+    double rel_err = 0.0;
+
+    if (inv_dense) {
+        double diff_sq_sum = 0.0;
+        double ref_sq_sum  = 0.0;
+
         for (int32_t j = 0; j < n; j++) {
             for (int32_t idx = result.colptr[j]; idx < result.colptr[j + 1]; idx++) {
-                // NOTE: Subtract 1 if LibNEGF.jl returns 1-based rowval_out/colptr_out!
                 int32_t i = result.rowval[idx];
 
-                double complex exact_val = inv_dense[(size_t)i * (size_t)n + (size_t)j];
+                double complex exact_val = inv_dense[(size_t)j * (size_t)m + (size_t)i]; // Column-major indexing
+                //double complex exact_val = inv_dense[(size_t)i * (size_t)n + (size_t)j]; // Row-major indexing
                 double complex negf_val  = result.nzval[idx];
 
-                double err = cabs(exact_val - negf_val);
-                if (err > max_err) {
-                    max_err = err;
-                }
+                double diff_abs = cabs(negf_val - exact_val);
+                double ref_abs  = cabs(exact_val);
+
+                diff_sq_sum += diff_abs * diff_abs;
+                ref_sq_sum  += ref_abs * ref_abs;
             }
         }
+
+        rel_err = sqrt(diff_sq_sum) / sqrt(ref_sq_sum);
+        if(rel_err < DBL_EPSILON * 1.0E4){
+            printf("Test passed\n");
+        }        
     }
 
-        printf("Max absolute error on block-tridiagonal: %.3e\n", max_err);
+        printf("rel error on block-tridiagonal: %.3e\n", rel_err);
 
 
-    // 9. CRITICAL: Cleanup Memory
+    // 11. CRITICAL: Cleanup Memory
     // Free the arrays we dynamically allocated for the inputs
     free(colptr_in);
     free(rowval_in);
