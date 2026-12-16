@@ -15,6 +15,7 @@ double rand_double() {
 }
 
 int main() {
+    const char* algo = "DDRGF"; //Possible values: "RGF"
     // Seed the random number generator
     srand(time(NULL));
 
@@ -43,7 +44,7 @@ int main() {
     // 2. Allocate memory for CSC arrays
     int32_t* colptr_in = (int32_t*)malloc((n + 1) * sizeof(int32_t));
     int32_t* rowval_in = (int32_t*)malloc(nnz * sizeof(int32_t));
-    double complex* nzval_in = (double complex*)malloc(nnz * sizeof(double complex));
+    double _Complex* nzval_in = (double _Complex*)malloc(nnz * sizeof(double _Complex));
 
     if (!colptr_in || !rowval_in || !nzval_in) {
         printf("Memory allocation failed!\n");
@@ -97,7 +98,7 @@ int main() {
 
     // 7. Call the Julia function
     CCscMatrix result = run_bndiag_wrapper(
-        m, n, nnz, colptr_in, rowval_in, nzval_in,
+        algo, m, n, nnz, colptr_in, rowval_in, nzval_in,
         n_blocks, block_sizes_in,
         n_dict, dict_keys_in, dict_vals_in,
         is_hermitian

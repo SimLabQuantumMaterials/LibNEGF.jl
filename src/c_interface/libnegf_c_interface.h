@@ -2,6 +2,7 @@
 #define MY_WRAPPER_H
 
 #include <stdint.h>
+#include <string.h>
 #include <complex.h> // Required for double complex
 
 #ifdef __cplusplus
@@ -15,17 +16,18 @@ typedef struct {
     int32_t nnz;
     int32_t* colptr;
     int32_t* rowval;
-    double complex* nzval; // Changed to double complex
+    double _Complex* nzval; // Changed to double _Complex
 } CCscMatrix;
 
 // 2. The function signature
 CCscMatrix run_bndiag_wrapper(
+    const char *algo,
     int32_t m, 
     int32_t n, 
     int32_t nnz_in,
     int32_t* colptr_in, 
     int32_t* rowval_in, 
-    double complex* nzval_in, // Changed to double complex
+    double _Complex* nzval_in, // Changed to double _Complex
     
     int32_t n_blocks, 
     int32_t* block_sizes_in,

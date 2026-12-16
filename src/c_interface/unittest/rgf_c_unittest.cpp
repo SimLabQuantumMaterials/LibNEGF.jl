@@ -1,16 +1,18 @@
+#include <gtest/gtest.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
-#include <complex.h>
-#include <string.h>
+#include <complex>
+#include <cstring>
 #include <math.h>
 #include <lapacke.h>
 #include "libnegf_c_interface.h"
 #include "float.h"
 
 
+
 // -------------------------------------------------------------------
-// gcc src/c_interface/rgf_c_unittest.c -o rgf_c_test  -L ./LibNEGFCInterfaceBundle/lib -lNEGF_C -Wl,-rpath,'$ORIGIN/LibNEGFCInterfaceBundle/lib' -llapacke -lm
+// gcc src/c_interface/unittest/rgf_c_unittest.cpp -o rgf_c_test  -L ./LibNEGFCInterfaceBundle/lib -lNEGF_C -Wl,-rpath,'$ORIGIN/LibNEGFCInterfaceBundle/lib' -llapacke -lm
 // -------------------------------------------------------------------
 
 // Helper function to generate a random double between 0.0 and 1.0
@@ -19,17 +21,18 @@ double rand_double() {
 }
 
 // Takes a column-major n x m complex matrix `dense` and inverts it using lapacke, returning a pointer to the inverted matrix.
-double complex* invert_dense_column_major(int32_t n, int32_t m, double complex* dense) {
+double _Complex* invert_dense_column_major(int32_t n, int32_t m, double _Complex* dense) {
     lapack_int lda = m; // Leading dimension for column-major storage
     lapack_int* ipiv = (lapack_int*)malloc(n * sizeof(lapack_int)); // Pivot indices for LAPACK    
-    double complex* dense_copy = (double complex*)malloc((size_t)n * m * sizeof(double complex));
+    double _Complex* dense_copy = (double _Complex*)malloc((size_t)n * m * sizeof(double _Complex));
     if (!dense_copy || !ipiv) {
         printf("Memory allocation failed for dense_copy or ipiv!\n");
         free(dense_copy);
         free(ipiv);
         return NULL;
     }
-    memcpy(dense_copy, dense, n * m * sizeof(double complex));
+    memcpy(dense_copy, dense, n * m * sizeof(double _Complex));
+    // Perform LU factorization
     int info = LAPACKE_zgetrf(LAPACK_COL_MAJOR, n, m, dense_copy, lda, ipiv);
     if(info != 0) {
         printf("LU factorization failed with info = %d\n", info);
@@ -37,6 +40,7 @@ double complex* invert_dense_column_major(int32_t n, int32_t m, double complex* 
         free(ipiv);
         return NULL;
     }
+    // Compute the inverse using the LU factorization
    info = LAPACKE_zgetri(LAPACK_COL_MAJOR, n, dense_copy, lda, ipiv);
     if(info != 0) {
         printf("Matrix inversion failed with info = %d\n", info);
@@ -49,7 +53,8 @@ double complex* invert_dense_column_major(int32_t n, int32_t m, double complex* 
 }
 
 
-int main() {
+TEST(CInterface, RGF) {
+    const char* algo = "DDRGF"; //Possible values: "RGF", "DDRGF", "KELDYSH"
     // Seed the random number generator
     srand(1234); // Fixed seed for reproducibility
 
@@ -78,11 +83,11 @@ int main() {
     // 2. Allocate memory for CSC arrays
     int32_t* colptr_in = (int32_t*)malloc((n + 1) * sizeof(int32_t));
     int32_t* rowval_in = (int32_t*)malloc(nnz * sizeof(int32_t));
-    double complex* nzval_in = (double complex*)malloc(nnz * sizeof(double complex));
+    double _Complex* nzval_in = (double _Complex*)malloc(nnz * sizeof(double _Complex));
 
     if (!colptr_in || !rowval_in || !nzval_in) {
         printf("Memory allocation failed!\n");
-        return 1;
+        FAIL() << "Memory allocation failed for CSC arrays.";        
     }
 
     // 3. Populate the CSC arrays
@@ -106,7 +111,7 @@ int main() {
                 rowval_in[nz_count] = i;
                 
                 // Assign a random complex value (a + b*I)
-                nzval_in[nz_count] = rand_double() + rand_double() * I;
+                nzval_in[nz_count] = rand_double() + rand_double() * _Complex_I;
                 if (K != block_col) {
                     // For off-diagonal blocks, make the values smaller to simulate weaker coupling
                     nzval_in[nz_count] *= 0.3;
@@ -134,14 +139,14 @@ int main() {
 
     // 7. Convert CSC to Dense Matrix (1280 x 1280)
     // calloc zero-initializes all 1,638,400 elements to 0.0 + 0.0*I
-    double complex* dense = (double complex*)calloc((size_t)m * (size_t)n, sizeof(double complex));
+    double _Complex* dense = (double _Complex*)calloc((size_t)m * (size_t)n, sizeof(double _Complex));
     if (!dense) {
         printf("Dense matrix memory allocation failed!\n");
         free(colptr_in);
         free(rowval_in);
         free(nzval_in);
         free(block_sizes_in);
-        return 1;
+        FAIL() << "Memory allocation failed for dense matrix.";        
     }
 
     for (int32_t j = 0; j < n; j++) {
@@ -158,7 +163,7 @@ int main() {
 
 
     // 8. Compute the inverse of dense
-    double complex* inv_dense = invert_dense_column_major(n, m, dense);
+    double _Complex* inv_dense = invert_dense_column_major(n, m, dense);
     if (inv_dense) {
     // Access entry (row i, col j) via: inv_dense[(size_t)i * m + j]
     printf("inv[0][0] = %.6f %+.6fi\n",
@@ -169,7 +174,7 @@ int main() {
 
     // 9. Call the Julia function
     CCscMatrix result = run_bndiag_wrapper(
-        m, n, nnz, colptr_in, rowval_in, nzval_in,
+        algo, m, n, nnz, colptr_in, rowval_in, nzval_in,
         n_blocks, block_sizes_in,
         n_dict, dict_keys_in, dict_vals_in,
         is_hermitian
@@ -191,6 +196,7 @@ int main() {
     // 10. Compute relative error between the inverted dense matrix and the result from Julia
     double rel_err = 0.0;
 
+    ASSERT_NE(inv_dense, nullptr) << "Matrix inversion failed, inv_dense is NULL.";
     if (inv_dense) {
         double diff_sq_sum = 0.0;
         double ref_sq_sum  = 0.0;
@@ -199,9 +205,9 @@ int main() {
             for (int32_t idx = result.colptr[j]; idx < result.colptr[j + 1]; idx++) {
                 int32_t i = result.rowval[idx];
 
-                double complex exact_val = inv_dense[(size_t)j * (size_t)m + (size_t)i]; // Column-major indexing
-                //double complex exact_val = inv_dense[(size_t)i * (size_t)n + (size_t)j]; // Row-major indexing
-                double complex negf_val  = result.nzval[idx];
+                double _Complex exact_val = inv_dense[(size_t)j * (size_t)m + (size_t)i]; // Column-major indexing
+                //double _Complex exact_val = inv_dense[(size_t)i * (size_t)n + (size_t)j]; // Row-major indexing
+                double _Complex negf_val  = result.nzval[idx];
 
                 double diff_abs = cabs(negf_val - exact_val);
                 double ref_abs  = cabs(exact_val);
@@ -212,9 +218,12 @@ int main() {
         }
 
         rel_err = sqrt(diff_sq_sum) / sqrt(ref_sq_sum);
-        if(rel_err < DBL_EPSILON * 1.0E4){
-            printf("Test passed\n");
-        }        
+
+        EXPECT_LT(rel_err, DBL_EPSILON * 1.0E4)  << "Relative error is too large:" << rel_err; // Using Google Test to assert the condition
+        
+        //if(rel_err < DBL_EPSILON * 1.0E4){
+        //    printf("Test passed\n");
+        //}        
     }
 
         printf("rel error on block-tridiagonal: %.3e\n", rel_err);
@@ -237,5 +246,4 @@ int main() {
     free(inv_dense);
 
     printf("\nMemory freed successfully. Exiting.\n");
-    return 0;
 }

@@ -6,3 +6,5 @@ Project.toml
 LibNEGFCInterfaceBundle/
 libnegf_c_interface
 libnegf_c_example
+build/
+rgf_c_test

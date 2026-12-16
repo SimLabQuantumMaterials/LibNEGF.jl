@@ -83,6 +83,8 @@ end
 
 # THE C-CALLABLE WRAPPER
 Base.@ccallable function run_bndiag_wrapper(
+    # Algorithm Switch
+    calgo::Ptr{Cchar},
     # CSC Matrix Inputs
     m::Cint, n::Cint, nnz_in::Cint,
     colptr_in::Ptr{Cint}, rowval_in::Ptr{Cint}, nzval_in::Ptr{FieldType},
@@ -98,6 +100,7 @@ Base.@ccallable function run_bndiag_wrapper(
 )::CCscMatrix
 
     # --- A. RECONSTRUCT JULIA OBJECTS FROM C POINTERS ---
+    algo = unsafe_string(calgo)
     colptr_j = unsafe_wrap(Array, colptr_in, n + 1; own=false) .+ 1
     rowval_j = unsafe_wrap(Array, rowval_in, nnz_in; own=false) .+ 1
     nzval_j = unsafe_wrap(Array, nzval_in, nnz_in; own=false) # Now an Array of FieldType
@@ -115,8 +118,13 @@ Base.@ccallable function run_bndiag_wrapper(
     isHermitian = is_hermitian != 0
 
     # --- B. EXECUTE THE CORE ALGORITHM ---
-    out_csc::SparseArrays.SparseMatrixCSC{FieldType,Int} = bndiag_of_inv_rgf_local_wrapper(MspIN, blockSizes, ndiag, isHermitian)
-    #out_csc::SparseArrays.SparseMatrixCSC{FieldType,Int} = bndiag_of_inv_ddrgf_wrapper(MspIN, blockSizes, ndiag, isHermitian)
+    #Algorithm switch
+    
+   out_csc::SparseArrays.SparseMatrixCSC{FieldType,Int} = if algo == "RGF"
+        bndiag_of_inv_rgf_local_wrapper(MspIN, blockSizes, ndiag, isHermitian)
+    elseif algo == "DDRGF"
+        bndiag_of_inv_ddrgf_wrapper(MspIN, blockSizes, ndiag, isHermitian)    
+    end
 
     # --- C. PREPARE THE RETURN VALUE FOR C ---
     out_nnz = SparseArrays.nnz(out_csc)
